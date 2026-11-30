@@ -733,7 +733,7 @@ async function testLatency(address, timeout, run) {
 		host: parsed.host,
 		port: parsed.port,
 		type: preferredTypeFromTraceIp(trace.ip),
-		country: resultRegion(parsed.host),
+		country: regionFromSuccessfulTrace(trace, parsed.host),
 		latency,
 		ipType: traceFamilyFromIp(trace.ip),
 		responseIp: trace.ip || "",
@@ -793,7 +793,7 @@ function regionLabelFromCode(code) {
 
 function countryLabelFromColo(colo) {
 	const code = coloCountryTable()[String(colo || "").toUpperCase()] || "";
-	return regionLabelFromCode(code) || "未知";
+	return regionLabelFromCode(code);
 }
 
 function countryFromColo(colo) {
@@ -826,13 +826,18 @@ function agreedRegionCode(host) {
 	return "";
 }
 
-function resultRegion(host) {
-	const text = String(host || "").trim();
-	if (isValidIpv4(text)) {
-		return regionLabelFromCode(agreedRegionCode(text)) || "无地区";
-	}
-	const mapped = typeof DOMAIN_REGIONS === "undefined" ? "" : DOMAIN_REGIONS[text.toLowerCase()];
-	return mapped ? (regionLabelFromCode(mapped) || "无地区") : "无地区";
+function regionFromSuccessfulTrace(trace, host) {
+	const fromColo = countryLabelFromColo(trace && trace.colo);
+	if (fromColo) return fromColo;
+	const agreed = regionLabelFromCode(agreedRegionCode(host));
+	if (agreed) return agreed;
+	const fromVisitor = regionLabelFromCode(trace && trace.loc);
+	if (fromVisitor) return fromVisitor;
+	const catalog = catalogRegion(host);
+	if (catalog && catalog !== "无地区" && catalog !== "未知") return catalog;
+	const locCode = String((trace && trace.loc) || "").trim().toUpperCase();
+	if (locCode) return regionLabelFromCode(locCode);
+	return String((trace && trace.colo) || "").toUpperCase();
 }
 
 function buildTraceUrl(host, port) {

@@ -1,5 +1,5 @@
 # Domains whose A records are inside official Cloudflare IPv4 ranges and whose /cdn-cgi/trace response is readable in a browser.
-# #地区 is set only when every A record falls in a range where GeoLite2 and the other sources name the same country. Otherwise the UI shows 无地区.
+# 国家地区 is assigned when you run a test, from that request's Cloudflare colo.
 101yaoye.com
 16k.club
 18comic.vip
