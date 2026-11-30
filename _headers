@@ -1,3 +1,6 @@
+# HTML/JS/CSS must revalidate. A proxied custom domain can still rewrite
+# .js/.css Cache-Control from the zone Browser Cache TTL; that needs a
+# hostname-only cache rule, not a zone-wide TTL change.
 /*
   Access-Control-Allow-Origin: *
   Access-Control-Allow-Methods: GET, HEAD, OPTIONS
@@ -6,3 +9,19 @@
   Access-Control-Max-Age: 86400
   Content-Security-Policy: frame-ancestors *
   Cross-Origin-Resource-Policy: cross-origin
+  Cache-Control: public, max-age=0, must-revalidate
+
+/
+  Cache-Control: public, max-age=0, must-revalidate
+
+/index.html
+  Cache-Control: public, max-age=0, must-revalidate
+
+/*.html
+  Cache-Control: public, max-age=0, must-revalidate
+
+/*.js
+  Cache-Control: public, max-age=0, must-revalidate
+
+/*.css
+  Cache-Control: public, max-age=0, must-revalidate

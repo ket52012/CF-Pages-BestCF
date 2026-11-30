@@ -225,16 +225,7 @@ const els = {
 	copyResultsBtn: $("#copyResultsBtn"),
 	exportTxtBtn: $("#exportTxtBtn"),
 	exportCsvBtn: $("#exportCsvBtn"),
-	selectionStatus: $("#selectionStatus"),
-	networkWarningOverlay: $("#networkWarningOverlay"),
-	networkWarningModal: $("#networkWarningModal"),
-	networkWarningHeading: $("#networkWarningHeading"),
-	networkWarningTitle: $("#networkWarningTitle"),
-	networkWarningMessage: $("#networkWarningMessage"),
-	networkWarningSummary: $("#networkWarningSummary"),
-	networkWarningDetails: $("#networkWarningDetails"),
-	networkWarningJson: $("#networkWarningJson"),
-	networkWarningLocalBtn: $("#networkWarningLocalBtn")
+	selectionStatus: $("#selectionStatus")
 };
 
 // ==================== 开屏加载动画 ====================
