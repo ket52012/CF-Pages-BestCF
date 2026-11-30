@@ -33,7 +33,7 @@
 				</div>
 				<div>
 					<h1>BestCF</h1>
-					<small>在线优选 · 仅支持 Cloudflare CDN 上可正常访问的网站域名，无法优选第三方「CF优选域名」</small>
+					<small>在线优选 · 在浏览器里测量延迟，支持官方 IP 段内的地址和 Cloudflare 上可访问的域名</small>
 				</div>
 			</div>
 			<button class="icon-btn theme-toggle-btn" id="themeToggleBtn" type="button" aria-label="切换配色"></button>
@@ -106,6 +106,15 @@
 									</svg>
 									CF域名导入
 								</button>
+								<button class="btn secondary" id="ipImportBtn" type="button">
+									<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+										<circle cx="12" cy="12" r="9"></circle>
+										<path d="M3 12h18"></path>
+										<path d="M12 3a14 14 0 0 1 0 18"></path>
+										<path d="M12 3a14 14 0 0 0 0 18"></path>
+									</svg>
+									CF IP导入
+								</button>
 								<button class="btn" id="latencyBtn" type="button" disabled>
 									<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
 										<path d="M5 12h4l3-7 3 14 3-7h1"></path>
@@ -138,14 +147,14 @@
 										<div class="shade-line"></div>
 									</div>
 									<textarea id="ipInput" spellcheck="false"
-										placeholder="域名格式:&#10;dash.cloudflare.com&#10;cf.example.com:8443"></textarea>
+										placeholder="每行一个地址，可用 #地区 标注来源地区:&#10;103.22.203.1#香港&#10;dash.cloudflare.com#日本"></textarea>
 								</div>
 							</div>
 						</div>
 
 						<div class="progress">
 							<div class="progress-meta">
-								<span class="tiny muted" id="latencyStatus">等待网络检测</span>
+								<span class="tiny muted" id="latencyStatus">等待优选</span>
 								<span class="tiny muted" id="progressText">0 / 0</span>
 							</div>
 							<div class="progress-line" aria-hidden="true">
@@ -175,12 +184,12 @@
 										<span class="sort-mark" data-sort-mark="type"></span></button></th>
 									<th class="filterable-header" style="width: 15%"><button class="sort-header"
 											type="button" data-sort="country"><span class="filter-header-label"
-												role="button" tabindex="0" data-filter-key="country">国家地区</span>
+												role="button" tabindex="0" data-filter-key="country" title="本次测速实际落地的 Cloudflare 机房所在国家或地区。">国家地区</span>
 											<span class="sort-mark" data-sort-mark="country"></span></button>
 									</th>
 									<th class="filterable-header" style="width: 13%"><button class="sort-header"
 											type="button" data-sort="colo"><span class="filter-header-label"
-												role="button" tabindex="0" data-filter-key="colo">数据中心</span>
+												role="button" tabindex="0" data-filter-key="colo" title="本次测速实际到达的 Cloudflare 机房，不拿来当作国家地区。">数据中心</span>
 											<span class="sort-mark" data-sort-mark="colo"></span></button></th>
 									<th style="width: 18%"><button class="sort-header" type="button"
 											data-sort="latency">延迟(ms) <span class="sort-mark"
@@ -233,13 +242,14 @@
 		</div>
 
 		<p class="bestcf-credit">
-			📮 优选域名投稿：编辑 <a href="https://github.com/cmliu/CF-Pages-BestCF/edit/main/cf_domains.txt" target="_blank"
-				rel="noopener noreferrer">cf_domains.txt</a> 添加域名并提交 Pull Request，共同维护优选域名池
+			📮 优选库：<a href="https://github.com/ket52012/CF-Pages-BestCF/blob/main/cf_ipv4.txt" target="_blank"
+				rel="noopener noreferrer">cf_ipv4.txt</a> · <a href="https://github.com/ket52012/CF-Pages-BestCF/blob/main/cf_domains.txt" target="_blank"
+				rel="noopener noreferrer">cf_domains.txt</a>
 		</p>
 		<p class="bestcf-credit">
-			© BestCF · CF官方域名优选 仅供学习研究 · 源码 <a href="https://github.com/cmliu/CF-Pages-BestCF" target="_blank"
-				rel="noopener noreferrer">cmliu/CF-Pages-BestCF</a> · 优选站点维护：<a href="https://t.me/CMLiussss" target="_blank"
-				rel="noopener noreferrer">CMLiussss</a>
+			© BestCF · 仅供学习研究 · 源码 <a href="https://github.com/ket52012/CF-Pages-BestCF" target="_blank"
+				rel="noopener noreferrer">ket52012/CF-Pages-BestCF</a> · 基于 <a href="https://github.com/cmliu/CF-Pages-BestCF" target="_blank"
+				rel="noopener noreferrer">cmliu/CF-Pages-BestCF</a>
 		</p>
 	</main>
 
@@ -281,6 +291,7 @@
 	<noscript>
 		<style>.boot-loading{display:none!important}</style>
 	</noscript>
+	<script src="cf_meta.js"></script>
 	<script src="script.js"></script>
 </body>
 

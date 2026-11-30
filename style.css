@@ -142,9 +142,8 @@ button {
 	padding: 18px;
 }
 
-/* 网络环境面板：检测逻辑保留（供优选校验与警告弹窗使用），仅隐藏 UI 展示 */
 .network-stack {
-	display: none;
+	display: grid;
 }
 
 .network-panel {
@@ -209,6 +208,11 @@ button {
 
 .network-item.is-hidden {
 	display: none;
+}
+
+.network-item.is-unknown {
+	border-color: var(--line);
+	background: var(--panel-soft);
 }
 
 .network-kind {
@@ -420,6 +424,7 @@ button {
 
 .control-row {
 	display: flex;
+	flex-wrap: wrap;
 	gap: 10px;
 	align-items: center;
 }
@@ -843,10 +848,10 @@ body.is-result-dragging * {
 .result-filter-menu {
 	position: fixed;
 	z-index: 70;
-	width: min(260px, calc(100vw - 24px));
-	max-height: min(360px, calc(100vh - 32px));
-	display: grid;
-	grid-template-rows: auto minmax(0, 1fr);
+	width: min(280px, calc(100vw - 24px));
+	max-height: min(420px, calc(100vh - 32px));
+	display: flex;
+	flex-direction: column;
 	border: 1px solid var(--line);
 	border-radius: var(--radius);
 	background: #ffffff;
@@ -861,6 +866,33 @@ body.is-result-dragging * {
 	padding: 10px;
 	border-bottom: 1px solid var(--line);
 	background: #f8fafc;
+}
+
+.result-filter-quick {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	padding: 8px 10px 10px;
+	border-bottom: 1px solid var(--line);
+}
+
+.result-filter-chip {
+	padding: 4px 8px;
+	border: 1px solid var(--line-strong);
+	border-radius: 999px;
+	background: #ffffff;
+	color: #25324a;
+	cursor: pointer;
+	font-size: 12px;
+	font-weight: 740;
+	line-height: 1.4;
+}
+
+.result-filter-chip:hover,
+.result-filter-chip.is-selected {
+	border-color: var(--blue);
+	color: var(--blue);
+	background: #eff6ff;
 }
 
 .result-filter-action {
@@ -885,6 +917,7 @@ body.is-result-dragging * {
 	overflow: auto;
 	overscroll-behavior: contain;
 	padding: 6px;
+	min-height: 0;
 }
 
 .result-filter-option {
@@ -1910,9 +1943,23 @@ html.dark-mode .result-filter-menu {
 	color: var(--text);
 }
 
-html.dark-mode .result-filter-actions {
+html.dark-mode .result-filter-actions,
+html.dark-mode .result-filter-quick {
 	border-color: var(--line-strong);
 	background: var(--panel-soft);
+}
+
+html.dark-mode .result-filter-chip {
+	border-color: var(--line-strong);
+	background: #0b1220;
+	color: #d1d5db;
+}
+
+html.dark-mode .result-filter-chip:hover,
+html.dark-mode .result-filter-chip.is-selected {
+	border-color: var(--blue);
+	color: #bfdbfe;
+	background: rgba(37, 99, 235, 0.16);
 }
 
 html.dark-mode .result-filter-action {

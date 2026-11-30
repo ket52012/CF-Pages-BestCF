@@ -169,6 +169,9 @@ const RESULT_FILTER_LABELS = {
 	country: "国家/地区",
 	colo: "数据中心"
 };
+const QUICK_REGIONS = ["香港", "日本", "新加坡", "美国", "台湾", "韩国", "德国", "英国", "荷兰", "法国", "澳大利亚", "加拿大", "印度", "巴西"];
+const EXPLICIT_CANDIDATE_LIMIT = 4096;
+const SAMPLE_CANDIDATE_LIMIT = 512;
 
 const state = {
 	ipv4: null,
@@ -186,7 +189,8 @@ const state = {
 	resultSelectionDrag: null,
 	suppressResultClick: false,
 	resultFilters: {},
-	openResultFilterKey: ""
+	openResultFilterKey: "",
+	regionByHost: new Map()
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -198,6 +202,7 @@ const els = {
 	ipv6Card: $("#ipv6Card"),
 	ipv6Tag: $("#ipv6Tag"),
 	domainImportBtn: $("#domainImportBtn"),
+	ipImportBtn: $("#ipImportBtn"),
 	ipInput: $("#ipInput"),
 	lineCount: $("#lineCount"),
 	lineGutter: $("#lineGutter"),
@@ -283,8 +288,14 @@ function finishBootLoading() {
 document.addEventListener("DOMContentLoaded", () => {
 	bindEvents();
 	updateEditorMeta();
+	els.latencyBtn.disabled = false;
+	els.latencyStatus.textContent = "等待优选";
 	scheduleBootLoadingProgress();
-	detectNetwork();
+	const detection = detectNetwork().catch(() => {});
+	const maxWait = new Promise((resolve) => window.setTimeout(resolve, 1800));
+	Promise.race([detection, maxWait]).finally(() => {
+		if (bootLoading.active) finishBootLoading();
+	});
 	if ("ResizeObserver" in window) {
 		state.editorResizeObserver = new ResizeObserver(updateEditorMeta);
 		state.editorResizeObserver.observe(els.ipInput);
@@ -294,6 +305,7 @@ document.addEventListener("DOMContentLoaded", () => {
 function bindEvents() {
 	els.themeToggleBtn.addEventListener("click", toggleThemeMode);
 	els.domainImportBtn.addEventListener("click", importCfDomains);
+	els.ipImportBtn.addEventListener("click", importCfIps);
 	els.ipInput.addEventListener("input", updateEditorMeta);
 	els.ipInput.addEventListener("scroll", syncEditorScroll);
 	els.clearBtn.addEventListener("click", () => {
@@ -308,12 +320,6 @@ function bindEvents() {
 			stopLatencyRun();
 			return;
 		}
-		if (state.networkChecking) return;
-		if (!await ensureCnNetworkBeforeAction({
-			button: els.latencyBtn,
-			statusEl: els.latencyStatus,
-			idleHtml: `${svgPulseIcon()}优选延迟`
-		})) return;
 		startLatencyRun();
 	});
 	els.resultBody.addEventListener("click", (event) => {
@@ -355,7 +361,6 @@ function bindEvents() {
 	els.copyResultsBtn.addEventListener("click", copySelectedResultsToClipboard);
 	els.exportTxtBtn.addEventListener("click", exportSelectedResultsTxt);
 	els.exportCsvBtn.addEventListener("click", exportOptimizeResultsCsv);
-	els.networkWarningLocalBtn.addEventListener("click", openLocalOptimizeFromWarning);
 	document.querySelectorAll("[data-sort]").forEach((button) => {
 		button.addEventListener("click", () => setResultSort(button.dataset.sort));
 	});
@@ -396,418 +401,71 @@ function svgPulseIcon() {
 }
 
 async function detectNetwork() {
-	return refreshCnNetwork({ resetResults: true, stopRuns: true });
+	return refreshNetworkInfo();
 }
 
-async function ensureCnNetworkBeforeAction({ button, statusEl, idleHtml }) {
-	if (state.networkChecking) return false;
-	if (button) button.innerHTML = `${svgPulseIcon()}网络验证`;
-	if (statusEl) statusEl.textContent = "正在检测CN网络";
-	const allowed = await refreshCnNetwork({ resetResults: false, stopRuns: false });
-	if (!allowed) {
-		if (button && idleHtml) button.innerHTML = idleHtml;
-		if (statusEl) statusEl.textContent = "检测未通过，请关闭代理后重试";
-		return false;
-	}
-	if (statusEl) statusEl.textContent = "CN网络检测通过";
-	return true;
-}
-
-async function refreshCnNetwork({ resetResults = false, stopRuns = false } = {}) {
-	if (state.networkChecking) return availableFamilies().length > 0;
+async function refreshNetworkInfo() {
+	if (state.networkChecking) return;
 	state.networkChecking = true;
-
-	if (stopRuns) {
-		if (state.latencyRun) stopLatencyRun();
-	}
-
 	state.ipv4 = null;
 	state.ipv6 = null;
-	state.network = { ipv4: null, ipv6: null };
-	state.locations = [];
-	state.locationsByIata = new Map();
-	if (resetResults) {
-		state.results = [];
-		state.selectedIds.clear();
-		state.nextResultId = 1;
-		resetResultFilters();
-		renderResults();
-		setProgress(0, 0);
-	}
-
 	renderNetworkCard("ipv4", { status: "loading" });
 	renderNetworkCard("ipv6", { status: "loading" });
-	updateActionAvailability();
-
 	try {
-		const bestHost = await resolveBestHost();
 		const checks = await Promise.allSettled([
-			detectStack("ipv4", bestHost),
-			detectStack("ipv6", bestHost)
+			detectStack("ipv4"),
+			detectStack("ipv6")
 		]);
-
 		checks.forEach((result, index) => {
 			const family = index === 0 ? "ipv4" : "ipv6";
-			if (result.status === "fulfilled") {
+			if (result.status === "fulfilled" && result.value) {
 				state.network[family] = result.value;
-				if (result.value.allowed) {
-					if (result.value.ipType === "ipv4") state.ipv4 = result.value.ip;
-					if (result.value.ipType === "ipv6") state.ipv6 = result.value.ip;
-				}
+				if (family === "ipv4") state.ipv4 = result.value.ip;
+				if (family === "ipv6") state.ipv6 = result.value.ip;
 			} else {
-				state.network[family] = {
-					status: "failed",
-					error: result.reason && result.reason.message ? result.reason.message : "不具备优选条件"
-				};
+				state.network[family] = { status: "failed" };
 			}
 		});
-
+	} catch (error) {
+		state.network.ipv4 = state.network.ipv4 || { status: "failed" };
+		state.network.ipv6 = state.network.ipv6 || { status: "failed" };
+	} finally {
 		renderNetworkCard("ipv4", state.network.ipv4);
 		renderNetworkCard("ipv6", state.network.ipv6);
-		await loadLocations();
-		updateServiceStatus();
-
-		const allowed = availableFamilies().length > 0;
-		if (bootLoading.active) {
-			await finishBootLoading();
-		}
-		if (!allowed) showNetworkWarning();
-		return allowed;
-	} catch (error) {
-		if (bootLoading.active) await finishBootLoading();
-		throw error;
-	} finally {
+		if (!state.latencyRun) els.latencyStatus.textContent = "等待优选";
 		state.networkChecking = false;
 		updateActionAvailability();
 	}
 }
 
-function showNetworkWarning() {
-	renderNetworkWarning(buildNetworkWarningContext());
-	els.networkWarningOverlay.classList.add("is-visible");
-	els.networkWarningLocalBtn.focus();
-}
-
-function buildNetworkWarningContext() {
-	const entries = ["ipv4", "ipv6"].map((family) => ({
-		family,
-		info: state.network[family]
-	}));
-	const completed = entries.filter(({ info }) => info && info.status === "done");
-	const nonCn = completed.filter(({ info }) => !info.allowed);
-
-if (nonCn.length) {
-	return {
-		kind: "non-cn",
-		heading: "红牌警告",
-		title: "检测到当前网络出口不是 CN 直连",
-		message: "请确认浏览器当前网络是否经过了 代理、VPN 或 境外网络，\n在线优选仅有 CN 直连网络环境才可以实现！\n当前网络环境无法进行在线优选，可尝试使用「本地优选」。",
-		rows: nonCn,
-		details: completed
-	};
-}
-
-return {
-	kind: "request-failed",
-	heading: "黄牌警告",
-	title: "优选域名请求失败",
-	message: "当前网络环境无法进行在线优选，但可尝试使用「本地优选」。\n请自行检查网络环境，确保优选域名可访问。",
-	rows: entries,
-	details: completed
-};
-}
-
-function renderNetworkWarning(context) {
-	els.networkWarningModal.classList.toggle("is-request-failed", context.kind === "request-failed");
-	els.networkWarningHeading.textContent = context.heading;
-	els.networkWarningTitle.textContent = context.title;
-	els.networkWarningMessage.textContent = context.message;
-	els.networkWarningSummary.innerHTML = context.rows.map(({ family, info }) => {
-		if (context.kind === "non-cn") return renderNetworkWarningNonCnRow(family, info);
-		return renderNetworkWarningFailedRow(family, info);
-	}).join("");
-
-	const detailPayload = context.details
-		.filter(({ info }) => info && info.raw)
-		.map(({ family, info }) => ({
-			family,
-			endpoint: info.endpoint || "",
-			response: info.raw
-		}));
-	if (detailPayload.length) {
-		els.networkWarningJson.textContent = JSON.stringify(detailPayload, null, 2);
-		els.networkWarningDetails.hidden = false;
-		els.networkWarningDetails.open = false;
-	} else {
-		els.networkWarningJson.textContent = "";
-		els.networkWarningDetails.hidden = true;
-		els.networkWarningDetails.open = false;
-	}
-}
-
-function renderNetworkWarningNonCnRow(family, info) {
-	const ip = info && info.ip ? info.ip : "未获取";
-	const country = info && info.country ? String(info.country).toUpperCase() : "未知";
-	return `<div class="network-warning-row">
-		<span class="network-warning-family">${escapeHtml(family.toUpperCase())}</span>
-		<span class="network-warning-ip">${escapeHtml(ip)}</span>
-		<span class="network-warning-country">地区代码 ${escapeHtml(country)}</span>
-	</div>`;
-}
-
-function renderNetworkWarningFailedRow(family, info) {
-	const error = info && info.error ? info.error : "请求失败";
-	return `<div class="network-warning-row">
-		<span class="network-warning-family">${escapeHtml(family.toUpperCase())}</span>
-		<span class="network-warning-ip">${escapeHtml(error)}</span>
-		<span class="network-warning-country">失败</span>
-	</div>`;
-}
-
-function openLocalOptimizeFromWarning() {
-	// 关闭当前警告弹窗
-	els.networkWarningOverlay.classList.remove("is-visible");
-
-	// 嵌入管理面板时优先交给父页面处理（关闭在线优选全屏并打开其本地优选目录）
-	if (window.parent && window.parent !== window) {
+async function detectStack(family) {
+	const urls = family === "ipv6"
+		? ["https://[2606:4700:4700::1111]/cdn-cgi/trace"]
+		: [
+			"https://1.1.1.1/cdn-cgi/trace",
+			"https://www.cloudflare.com/cdn-cgi/trace",
+			"https://one.one.one.one/cdn-cgi/trace"
+		];
+	let lastError = null;
+	for (const url of urls) {
 		try {
-			if (typeof window.parent.switchToLocalOptimizeFromOnline === "function") {
-				window.parent.switchToLocalOptimizeFromOnline();
-				return;
-			}
-		} catch (error) {
-			// 跨域嵌入时无法直接访问父页面函数，改用本页内置的本地优选目录。
-		}
-	}
-
-	// 独立运行（或父页面无本地优选能力）时，打开本页内置的本地优选工具目录
-	openLocalOptimizeModal();
-}
-
-// ==================== 本地优选 - CF 优选工具目录 ====================
-
-const CF_TOOLS_RAW_URL = "https://raw.githubusercontent.com/cmliu/cmliu/refs/heads/main/json/best-cf-tools.json";
-const RAW_GITHUB_PREFIX = "https://raw.githubusercontent.com";
-const RAW_MIRROR_DOMAINS = [
-	"https://github.090227.xyz/raw.githubusercontent.com",
-	"https://github.cmliussss.com/raw.githubusercontent.com",
-	"https://github.cmliussss.net/raw.githubusercontent.com"
-];
-let localOptimizeProjects = [];
-let localUiFilter = "all";
-
-// GitHub Star 图标（octicon star）
-const STAR_SVG = '<svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true" focusable="false"><path d="M8 .25a.75.75 0 0 1 .673.418l1.882 3.815 4.21.612a.75.75 0 0 1 .416 1.279l-3.046 2.97.719 4.192a.751.751 0 0 1-1.088.791L8 12.347l-3.766 1.98a.75.75 0 0 1-1.088-.79l.72-4.194L.818 6.374a.75.75 0 0 1 .416-1.28l4.21-.611L7.327.668A.75.75 0 0 1 8 .25Z"></path></svg>';
-
-// 打开本地优选工具目录弹窗（并发拉取工具清单，RAW 失败自动切换镜像）
-async function openLocalOptimizeModal() {
-	const modal = document.getElementById("localOptimizeModal");
-	const list = document.getElementById("localOptimizeToolList");
-	if (!modal || !list) return;
-
-	modal.classList.add("show");
-
-	// 已加载过则直接显示，避免重复请求
-	if (list.dataset.loaded === "true") return;
-
-	list.innerHTML = '<div class="local-tools-loading">⏳ 正在拉取 CF 优选工具目录…</div>';
-
-	try {
-		const jsonText = await fetchWithAutoMirror(`${CF_TOOLS_RAW_URL}?_t=${Date.now()}`, "CF优选工具目录");
-		const data = JSON.parse(jsonText);
-		const projects = Array.isArray(data && data.projects) ? data.projects : [];
-		renderLocalOptimizeTools(list, projects);
-		list.dataset.loaded = "true";
-	} catch (error) {
-		console.error("[请求RAW] CF优选工具目录拉取失败:", error);
-		list.innerHTML = `
-			<div class="local-tools-error">
-				❌ 工具目录拉取失败，请检查网络后重试<br>
-				<button type="button" class="local-tools-retry" onclick="openLocalOptimizeModal()">重试</button>
-			</div>`;
-	}
-}
-
-// 渲染本地优选工具卡片
-function renderLocalOptimizeTools(list, projects) {
-	localOptimizeProjects = projects;
-
-	// 同步类型筛选按钮高亮态，保证弹窗重开时高亮一致
-	const filterButtons = document.querySelectorAll("#localUiFilter .local-ui-filter-btn");
-	filterButtons.forEach((button) => {
-		button.classList.toggle("is-active", button.dataset.ui === localUiFilter);
-	});
-
-	if (!projects.length) {
-		list.innerHTML = '<div class="local-tools-error">😕 暂无可用的本地优选工具</div>';
-		return;
-	}
-
-	const uiLabels = {
-		webui: { emoji: "🌐", label: "网页界面" },
-		gui: { emoji: "🖥️", label: "图形界面" },
-		cli: { emoji: "⌨️", label: "命令行CLI" }
-	};
-
-	// 按 stars 数由高到低排序，携带原始索引（openLocalToolGitHub 依赖 localOptimizeProjects 索引）
-	const ranked = projects
-		.map((project, index) => ({ project, index }))
-		.sort((a, b) => (Number(b.project.stars) || 0) - (Number(a.project.stars) || 0));
-
-	// 按类型筛选
-	const filtered = ranked.filter(({ project }) => {
-		if (localUiFilter === "all") return true;
-		const uiValues = Array.isArray(project.ui)
-			? project.ui.map((value) => String(value).trim().toLowerCase())
-			: [];
-		return uiValues.includes(localUiFilter);
-	});
-
-	if (!filtered.length) {
-		const currentLabel = (uiLabels[localUiFilter] && uiLabels[localUiFilter].label) || "该";
-		list.innerHTML = `<div class="local-tools-error">😕 没有「${currentLabel}」类型的工具</div>`;
-		return;
-	}
-
-	list.innerHTML = filtered.map(({ project, index }, i) => {
-		const name = escapeHtml(String(project.name || "未命名工具"));
-		const author = project.author ? escapeHtml(String(project.author)) : "";
-		const description = project.description ? escapeHtml(String(project.description)) : "";
-		const platforms = Array.isArray(project.platforms) ? project.platforms : [];
-		const platformBadges = platforms
-			.map((platform) => `<span class="local-tool-platform">${escapeHtml(String(platform))}</span>`)
-			.join("");
-		const uiList = Array.isArray(project.ui) ? project.ui : [];
-		const uiBadges = uiList
-			.filter((value) => value !== null && value !== undefined && String(value).trim() !== "")
-			.map((value) => {
-				const key = String(value).trim().toLowerCase();
-				const meta = uiLabels[key];
-				if (!meta) {
-					return `<span class="local-tool-ui">${escapeHtml(String(value))}</span>`;
-				}
-				return `<span class="local-tool-ui local-tool-ui-${key}">${meta.emoji} ${meta.label}</span>`;
-			})
-			.join("");
-
-		// GitHub Stars 徽章（无有效数据时不显示）
-		const starsNum = Number(project.stars);
-		const starsBadge = Number.isFinite(starsNum) && starsNum > 0
-			? `<span class="local-tool-stars" title="GitHub Stars">${STAR_SVG}${starsNum.toLocaleString("en-US")}</span>`
-			: "";
-
-		return `
-			<div class="local-tool-card" style="animation-delay: ${Math.min(i, 8) * 40}ms">
-				<div class="local-tool-head">
-					<span class="local-tool-name">${name}</span>
-					${author ? `<span class="local-tool-author">@${author}</span>` : ""}
-					${starsBadge}
-				</div>
-				<div class="local-tool-desc">${description}</div>
-				${(uiBadges || platformBadges) ? `<div class="local-tool-platforms">${uiBadges}${platformBadges}</div>` : ""}
-				<div class="local-tool-actions">
-					<button type="button" class="local-tool-github" onclick="openLocalToolGitHub(${index})">
-						🔗 前往 GitHub
-					</button>
-				</div>
-			</div>`;
-	}).join("");
-}
-
-// 设置本地优选工具类型筛选（白名单：all/webui/gui/cli）
-function setLocalUiFilter(type) {
-	if (type !== "all" && type !== "webui" && type !== "gui" && type !== "cli") return;
-	localUiFilter = type;
-
-	const filterButtons = document.querySelectorAll("#localUiFilter .local-ui-filter-btn");
-	filterButtons.forEach((button) => {
-		button.classList.toggle("is-active", button.dataset.ui === localUiFilter);
-	});
-
-	const list = document.getElementById("localOptimizeToolList");
-	if (list) renderLocalOptimizeTools(list, localOptimizeProjects);
-}
-
-// 在新窗口打开所选工具的 GitHub 仓库
-function openLocalToolGitHub(index) {
-	const project = localOptimizeProjects[index];
-	if (!project || !project.url) {
-		showOptimizeToast("未找到该工具的 GitHub 地址");
-		return;
-	}
-	window.open(project.url, "_blank", "noopener");
-}
-
-// 并发拉取 RAW 资源，原始链接与镜像谁先返回用谁（单个候选 10 秒超时）
-async function fetchWithAutoMirror(originalUrl, description = "资源") {
-	const candidates = [{ url: originalUrl, label: "原始链接" }];
-	if (originalUrl.startsWith(RAW_GITHUB_PREFIX)) {
-		RAW_MIRROR_DOMAINS.forEach((mirrorDomain, index) => {
-			candidates.push({
-				url: originalUrl.replace(RAW_GITHUB_PREFIX, mirrorDomain),
-				label: `备用镜像 ${index + 1}`
-			});
-		});
-	}
-
-	const controllers = candidates.map(() => new AbortController());
-	let hasWinner = false;
-
-	const requests = candidates.map((candidate, index) => (async () => {
-		const controller = controllers[index];
-		const timer = window.setTimeout(() => controller.abort(), 10000);
-		try {
-			const response = await fetch(candidate.url, {
-				method: "GET",
-				cache: "no-store",
-				signal: controller.signal
-			});
+			const response = await fetchWithTimeout(url, { method: "GET", timeout: 3500 });
 			if (!response.ok) throw new Error(`HTTP ${response.status}`);
-			const text = await response.text();
-			return { ...candidate, index, text };
+			const trace = parseCfTrace(await response.text());
+			if (!trace.ip || traceFamilyFromIp(trace.ip) !== family) throw new Error("线路不匹配");
+			return {
+				status: "done",
+				ip: trace.ip,
+				ipType: family,
+				country: String(trace.loc || "").toUpperCase(),
+				colo: trace.colo || "",
+				raw: trace
+			};
 		} catch (error) {
-			if (!(hasWinner && error.name === "AbortError")) {
-				console.warn(`[请求RAW] ❌ ${candidate.label}拉取失败: ${error.message}`);
-			}
-			throw error;
-		} finally {
-			window.clearTimeout(timer);
+			lastError = error;
 		}
-	})());
-
-	try {
-		const winner = await Promise.any(requests);
-		hasWinner = true;
-		controllers.forEach((controller, index) => {
-			if (index !== winner.index) controller.abort();
-		});
-		return winner.text;
-	} catch (error) {
-		const mirrorCount = Math.max(candidates.length - 1, 0);
-		throw new Error(
-			mirrorCount > 0
-				? `${description}拉取失败，已尝试原始链接和全部${mirrorCount}个备用镜像`
-				: `${description}拉取失败，原始链接不可用`
-		);
 	}
-}
-
-async function detectStack(family, host) {
-	const { endpoint, data } = await fetchJsonFromFastestEndpoint(buildDetectEndpoints(family, host), "ip.json", 6500);
-	const allowed = data.country === "CN";
-	return {
-		status: "done",
-		allowed,
-		endpoint,
-		ip: data.ip || "",
-		ipType: data.ipType || family,
-		country: data.country || "未知",
-		cnIspCode: data.cnIspCode || "",
-		preferredType: preferredTypeFromCnIspCode(data.cnIspCode),
-		colo: data.colo || "",
-		asn: data.asn || "",
-		raw: data
-	};
+	throw lastError || new Error("未检测到");
 }
 
 async function loadLocations() {
@@ -835,10 +493,9 @@ function renderNetworkCard(family, info) {
 	const value = family === "ipv4" ? els.ipv4Value : els.ipv6Value;
 	const tag = family === "ipv4" ? els.ipv4Tag : els.ipv6Tag;
 	const note = card.querySelector(".network-note");
-	card.classList.remove("is-loading", "is-ok", "is-failed", "is-unavailable");
+	card.classList.remove("is-loading", "is-ok", "is-failed", "is-unavailable", "is-hidden", "is-unknown");
 
 	if (!info || info.status === "loading") {
-		card.classList.remove("is-hidden");
 		card.classList.add("is-loading");
 		value.textContent = "检测中";
 		if (note) note.textContent = "识别线路";
@@ -847,32 +504,21 @@ function renderNetworkCard(family, info) {
 		return;
 	}
 
-	if (info.status === "failed") {
-		card.classList.remove("is-hidden");
-		card.classList.add("is-failed");
-		value.textContent = "不具备优选条件";
-		if (note) note.textContent = "线路不可用";
-		tag.className = "tag bad";
-		tag.textContent = "未就绪";
+	if (info.status !== "done" || !info.ip) {
+		card.classList.add("is-unknown");
+		value.textContent = "未检测到";
+		if (note) note.textContent = family === "ipv6" ? "没有 IPv6 也可优选" : "未识别也可优选";
+		tag.className = "tag idle";
+		tag.textContent = "可优选";
 		return;
 	}
 
-	if (!info.allowed) {
-		card.classList.add("is-hidden");
-		card.classList.add("is-unavailable");
-		value.textContent = "不可用";
-		if (note) note.textContent = "非CN网络";
-		tag.className = "tag bad";
-		tag.textContent = info.country || "非CN";
-		return;
-	}
-
-	card.classList.remove("is-hidden");
 	card.classList.add("is-ok");
 	value.textContent = maskIpForDisplay(info.ip, info.ipType || family);
-	if (note) note.textContent = info.preferredType || preferredTypeFromCnIspCode(info.cnIspCode);
+	const label = regionLabelFromCode(info.country) || info.country || "已识别";
+	if (note) note.textContent = info.colo ? `${label} · ${info.colo}` : label;
 	tag.className = "tag ok";
-	tag.textContent = `${info.country || "未知"} · ${String(info.cnIspCode || "unknown").toUpperCase()}`;
+	tag.textContent = info.country || "已识别";
 }
 
 function maskIpForDisplay(ip, family) {
@@ -913,30 +559,36 @@ function availableFamilies() {
 }
 
 function updateActionAvailability() {
-	const hasService = availableFamilies().length > 0;
-	const latencyActive = Boolean(state.latencyRun);
-	els.latencyBtn.disabled = state.networkChecking || (!hasService && !latencyActive);
+	els.latencyBtn.disabled = false;
 }
 
-async function importCfDomains() {
-	els.domainImportBtn.disabled = true;
-	const original = els.domainImportBtn.innerHTML;
-	els.domainImportBtn.textContent = "导入中";
+async function importTextList(url, button, label) {
+	button.disabled = true;
+	const original = button.innerHTML;
+	button.textContent = "导入中";
 	try {
-		const response = await fetchWithTimeout(`/cf_domains.txt?_t=${Date.now()}`, { method: "GET", timeout: 20000 });
+		const response = await fetchWithTimeout(`${url}?_t=${Date.now()}`, { method: "GET", timeout: 20000 });
 		if (!response.ok) throw new Error(`HTTP ${response.status}`);
 		const text = await response.text();
-		const lines = text.split(/\r\n|\r|\n/).map(cleanInputLine).filter(Boolean);
-		if (!lines.length) throw new Error("cf_domains.txt 内容为空");
+		const lines = text.split(/\r\n|\r|\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
+		if (!lines.length) throw new Error(`${label}内容为空`);
 		els.ipInput.value = lines.join("\n");
 		updateEditorMeta();
-		els.latencyStatus.textContent = `已导入 CF域名（${lines.length} 行）`;
+		els.latencyStatus.textContent = `已导入${label}（${lines.length} 行）`;
 	} catch (error) {
 		els.latencyStatus.textContent = `导入失败：${friendlyError(error)}`;
 	} finally {
-		els.domainImportBtn.innerHTML = original;
-		els.domainImportBtn.disabled = false;
+		button.innerHTML = original;
+		button.disabled = false;
 	}
+}
+
+function importCfDomains() {
+	return importTextList("/cf_domains.txt", els.domainImportBtn, "CF 域名");
+}
+
+function importCfIps() {
+	return importTextList("/cf_ipv4.txt", els.ipImportBtn, "CF IP");
 }
 
 function updateEditorMeta() {
@@ -971,7 +623,7 @@ async function startLatencyRun() {
 		return;
 	}
 
-	els.ipInput.value = candidates.join("\n");
+	els.ipInput.value = candidates.map(formatCandidateLine).join("\n");
 	updateEditorMeta();
 	state.results = [];
 	state.selectedIds.clear();
@@ -1081,7 +733,7 @@ async function testLatency(address, timeout, run) {
 		host: parsed.host,
 		port: parsed.port,
 		type: preferredTypeFromTraceIp(trace.ip),
-		country: countryFromColo(trace.colo),
+		country: regionFromSuccessfulTrace(trace, parsed.host),
 		latency,
 		ipType: traceFamilyFromIp(trace.ip),
 		responseIp: trace.ip || "",
@@ -1115,15 +767,83 @@ function normalizeCnIspCode(value) {
 	return String(value || "").trim().toLowerCase();
 }
 
+function regionNameTable() {
+	return typeof REGION_NAMES === "undefined" ? {} : REGION_NAMES;
+}
+
+function regionCodeTable() {
+	return typeof REGION_CODE_BY_NAME === "undefined" ? {} : REGION_CODE_BY_NAME;
+}
+
+function coloCountryTable() {
+	return typeof COLO_COUNTRY === "undefined" ? {} : COLO_COUNTRY;
+}
+
+function regionCodeFromLabel(label) {
+	const text = String(label || "").trim();
+	if (/^[a-zA-Z]{2}$/.test(text)) return text.toUpperCase();
+	return regionCodeTable()[text] || "";
+}
+
+function regionLabelFromCode(code) {
+	const normalized = String(code || "").trim().toUpperCase();
+	if (!normalized) return "";
+	return regionNameTable()[normalized] || normalized;
+}
+
+function countryLabelFromColo(colo) {
+	const code = coloCountryTable()[String(colo || "").toUpperCase()] || "";
+	return regionLabelFromCode(code);
+}
+
 function countryFromColo(colo) {
-	if (!colo) return "未知";
-	const match = state.locationsByIata.get(String(colo).toUpperCase());
-	return match && match.cca2 ? match.cca2 : "未知";
+	return countryLabelFromColo(colo);
+}
+
+function catalogRegion(host) {
+	const key = String(host || "").trim().toLowerCase();
+	return key ? (state.regionByHost.get(key) || "") : "";
+}
+
+function ipv4ToInt(ip) {
+	return String(ip || "").split(".").reduce((total, part) => total * 256 + Number(part), 0);
+}
+
+function agreedRegionCode(host) {
+	if (!isValidIpv4(host)) return "";
+	const ranges = typeof AGREED_V4 === "undefined" ? null : AGREED_V4;
+	if (!ranges || !ranges.length) return "";
+	const value = ipv4ToInt(host);
+	let lo = 0;
+	let hi = ranges.length - 1;
+	while (lo <= hi) {
+		const mid = (lo + hi) >> 1;
+		const row = ranges[mid];
+		if (value < row[0]) hi = mid - 1;
+		else if (value > row[1]) lo = mid + 1;
+		else return row[2] || "";
+	}
+	return "";
+}
+
+function regionFromSuccessfulTrace(trace, host) {
+	const fromColo = countryLabelFromColo(trace && trace.colo);
+	if (fromColo) return fromColo;
+	const agreed = regionLabelFromCode(agreedRegionCode(host));
+	if (agreed) return agreed;
+	const fromVisitor = regionLabelFromCode(trace && trace.loc);
+	if (fromVisitor) return fromVisitor;
+	const catalog = catalogRegion(host);
+	if (catalog && catalog !== "无地区" && catalog !== "未知") return catalog;
+	const locCode = String((trace && trace.loc) || "").trim().toUpperCase();
+	if (locCode) return regionLabelFromCode(locCode);
+	return String((trace && trace.colo) || "").toUpperCase();
 }
 
 function buildTraceUrl(host, port) {
-	const portSuffix = port && port !== 443 ? `:${port}` : "";
-	return `https://${host}${portSuffix}/cdn-cgi/trace?_t=${Date.now()}`;
+	const formatted = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+	const portSuffix = port && Number(port) !== 443 ? `:${port}` : "";
+	return `https://${formatted}${portSuffix}/cdn-cgi/trace?_t=${Date.now()}`;
 }
 
 function parseCfTrace(text) {
@@ -1137,9 +857,12 @@ function parseCfTrace(text) {
 }
 
 function isQualifiedTraceDomain(trace, requestedHost) {
-	if (String(trace.h || "").toLowerCase() !== String(requestedHost).toLowerCase()) return false;
-	if (trace.ip !== state.ipv4 && trace.ip !== state.ipv6) return false;
-	if (String(trace.loc || "").toUpperCase() !== "CN") return false;
+	if (!trace) return false;
+	const echoed = String(trace.h || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+	const expected = String(requestedHost || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+	if (!echoed || !expected || echoed !== expected) return false;
+	if (!trace.colo || !trace.ip) return false;
+	if (!trace.fl && !trace.tls && !trace.http && !("warp" in trace) && !trace.loc) return false;
 	return true;
 }
 
@@ -1365,58 +1088,75 @@ function selectedResults() {
 	return state.results.filter((item) => state.selectedIds.has(String(item.id)));
 }
 
-function formatResultLine(item) {
-	const host = String(item.address || "").replace(/:\d+$/, "");
-	return `${item.address}#${item.country} ${item.type}[${host} ${item.latency}ms]`;
+function addressWithPort(item) {
+	const raw = String(item.address || "").split("#")[0].trim();
+	const parsed = parseProbeTarget(raw);
+	if (!parsed) return raw;
+	const host = parsed.host.includes(":") ? `[${parsed.host}]` : parsed.host;
+	return `${host}:${parsed.port}`;
+}
+
+function buildSelectedRemarkLines() {
+	const rows = selectedResults()
+		.filter((item) => Number.isFinite(item.latency) && item.address)
+		.slice()
+		.sort((left, right) => (left.latency - right.latency) || addressWithPort(left).localeCompare(addressWithPort(right), "en"));
+	const counts = new Map();
+	return rows.map((item) => {
+		const region = String(item.country || "未知").trim() || "未知";
+		const next = (counts.get(region) || 0) + 1;
+		counts.set(region, next);
+		return { item, line: `${addressWithPort(item)}#${region}${next}` };
+	});
 }
 
 function selectedResultLines() {
-	const lines = selectedResults().map(formatResultLine).filter(Boolean);
-	if (!lines.length) {
-		els.selectionStatus.textContent = "请先勾选结果";
+	const packed = buildSelectedRemarkLines();
+	if (!packed.length) {
+		els.selectionStatus.textContent = "请先勾选可用结果";
 		return null;
 	}
-	return lines;
+	return packed;
 }
 
 async function copySelectedResultsToClipboard() {
-	const lines = selectedResultLines();
-	if (!lines) return;
+	const packed = selectedResultLines();
+	if (!packed) return;
 	try {
-		await writeClipboardText(lines.join("\n"));
-		els.selectionStatus.textContent = `已复制 ${lines.length} 个`;
+		await writeClipboardText(packed.map((entry) => entry.line).join("\n"));
+		els.selectionStatus.textContent = `已复制 ${packed.length} 个：${packed[0].line}`;
 	} catch (error) {
 		els.selectionStatus.textContent = "复制失败";
 	}
 }
 
 function exportSelectedResultsTxt() {
-	const lines = selectedResultLines();
-	if (!lines) return false;
-	downloadTextFile(`bestcf-domains-${timestampForFilename()}.txt`, lines.join("\n"), "text/plain;charset=utf-8");
-	els.selectionStatus.textContent = `已导出 ${lines.length} 个`;
+	const packed = selectedResultLines();
+	if (!packed) return false;
+	downloadTextFile(`bestcf-results-${timestampForFilename()}.txt`, packed.map((entry) => entry.line).join("\n"), "text/plain;charset=utf-8");
+	els.selectionStatus.textContent = `已导出 ${packed.length} 个：${packed[0].line}`;
 	return true;
 }
 
 function exportOptimizeResultsCsv() {
-	const rows = getSortedResults().map(({ item }) => item);
-	if (!rows.length) {
-		els.selectionStatus.textContent = "暂无可导出的结果";
+	const packed = buildSelectedRemarkLines();
+	if (!packed.length) {
+		els.selectionStatus.textContent = "请先勾选可用结果";
 		return false;
 	}
 
-	const header = ["优选域名", "IP类型", "优选类型", "国家/地区", "数据中心", "延迟(ms)"];
-	const csvRows = rows.map((item) => [
-		item.address || "",
-		item.ipType || "未知",
+	const header = ["优选地址", "备注", "优选类型", "国家/地区", "数据中心", "延迟(ms)"];
+	const csvRows = packed.map(({ item, line }) => [
+		addressWithPort(item),
+		line,
 		item.type || "",
 		item.country || "未知",
 		item.colo || "未知",
-		Number.isFinite(item.latency) ? item.latency : ""
+		item.latency
 	]);
 	const csv = [header, ...csvRows].map(formatCsvRow).join("\r\n");
 	downloadTextFile(`bestcf-results-${timestampForFilename()}.csv`, `\uFEFF${csv}`, "text/csv;charset=utf-8");
-	els.selectionStatus.textContent = `已导出 ${rows.length} 个`;
+	els.selectionStatus.textContent = `已导出 ${packed.length} 个：${packed[0].line}`;
 	return true;
 }
 
@@ -1565,11 +1305,15 @@ function openResultFilterMenu(key, anchor) {
 	const menu = document.createElement("div");
 	menu.className = "result-filter-menu";
 	menu.dataset.filterMenuKey = key;
+	const quickRegions = key === "country"
+		? QUICK_REGIONS.filter((name) => values.includes(name))
+		: [];
 	menu.innerHTML = `
 		<div class="result-filter-actions">
 			<button class="result-filter-action" type="button" data-filter-action="all">全选</button>
 			<button class="result-filter-action" type="button" data-filter-action="invert">反选</button>
 		</div>
+		${quickRegions.length ? `<div class="result-filter-quick">${quickRegions.map((name) => `<button class="result-filter-chip${selectedValues.size === 1 && selectedValues.has(name) ? " is-selected" : ""}" type="button" data-quick-region="${escapeHtml(name)}">${escapeHtml(name)}</button>`).join("")}</div>` : ""}
 		<div class="result-filter-options">
 			${options.map((option) => {
 		const safeValue = escapeHtml(option.value);
@@ -1597,6 +1341,15 @@ function openResultFilterMenu(key, anchor) {
 	});
 	menu.querySelectorAll("[data-filter-value]").forEach((checkbox) => {
 		checkbox.addEventListener("change", () => applyResultFilterMenuSelection(key, menu));
+	});
+	menu.querySelectorAll("[data-quick-region]").forEach((button) => {
+		button.addEventListener("click", () => {
+			const only = button.dataset.quickRegion;
+			menu.querySelectorAll("[data-filter-value]").forEach((checkbox) => {
+				checkbox.checked = checkbox.dataset.filterValue === only;
+			});
+			applyResultFilterMenuSelection(key, menu);
+		});
 	});
 	renderFilterHeaderState();
 }
@@ -1748,17 +1501,44 @@ function compareEmptyValue(left, right) {
 
 function renderCountryCell(country) {
 	const text = String(country || "未知").trim() || "未知";
-	const countryCode = /^[a-zA-Z]{2}$/.test(text) ? text.toLowerCase() : "";
-	const flag = countryCode
-		? `<img class="country-flag" src="https://ipdata.co/flags/${countryCode}.png" alt="" loading="lazy" onerror="this.remove()">`
+	const code = regionCodeFromLabel(text).toLowerCase();
+	const flag = code
+		? `<img class="country-flag" src="https://ipdata.co/flags/${code}.png" alt="" loading="lazy" onerror="this.remove()">`
 		: "";
-	return `<span class="country-cell">${flag}<span class="country-code">${escapeHtml(text)}</span></span>`;
+	const label = /^[a-zA-Z]{2}$/.test(text) ? (regionLabelFromCode(text) || text) : text;
+	return `<span class="country-cell">${flag}<span class="country-code">${escapeHtml(label)}</span></span>`;
+}
+
+function parseCandidateLine(line) {
+	const trimmed = String(line || "").trim();
+	if (!trimmed || trimmed.startsWith("#")) return null;
+	const hash = trimmed.indexOf("#");
+	const region = hash >= 0 ? trimmed.slice(hash + 1).trim() : "";
+	const body = cleanInputLine(hash >= 0 ? trimmed.slice(0, hash) : trimmed);
+	if (!body) return null;
+	return { body, region };
+}
+
+function rememberCandidateRegion(address, region) {
+	const label = String(region || "").trim();
+	if (!label) return;
+	const parsed = parseProbeTarget(address);
+	if (!parsed || !parsed.host) return;
+	const key = parsed.host.toLowerCase();
+	if (!state.regionByHost.has(key)) state.regionByHost.set(key, label);
+}
+
+function formatCandidateLine(address) {
+	const parsed = parseProbeTarget(address);
+	const label = parsed && state.regionByHost.get(String(parsed.host).toLowerCase());
+	return label ? `${address}#${label}` : address;
 }
 
 function prepareCandidates(rawText, preferredPort) {
+	state.regionByHost = new Map();
 	const lines = rawText
 		.split(/\r\n|\r|\n/)
-		.map(cleanInputLine)
+		.map(parseCandidateLine)
 		.filter(Boolean);
 
 	if (!lines.length) throw new Error(CANDIDATE_INPUT_ERROR_MESSAGE);
@@ -1766,7 +1546,8 @@ function prepareCandidates(rawText, preferredPort) {
 	const fixed = [];
 	const cidrs = [];
 	const ranges = [];
-	for (const line of lines) {
+	for (const item of lines) {
+		const line = item.body;
 		if (line.includes("/")) {
 			const cidr = parseCidr(line);
 			if (cidr) cidrs.push(cidr);
@@ -1778,7 +1559,9 @@ function prepareCandidates(rawText, preferredPort) {
 			continue;
 		}
 		const normalized = normalizeDomainCandidate(line, preferredPort) || normalizeAddress(line, preferredPort);
-		if (normalized) fixed.push(normalized);
+		if (!normalized) continue;
+		fixed.push(normalized);
+		rememberCandidateRegion(normalized, item.region);
 	}
 
 	// 随机打乱固定IP、CIDR和范围列表，以确保每次选取的候选IP是随机且不同的
@@ -1797,31 +1580,32 @@ function prepareCandidates(rawText, preferredPort) {
 
 	const candidates = [];
 	const seen = new Set();
-	const addCandidate = (address) => {
-		if (!address || seen.has(address) || candidates.length >= CANDIDATE_LIMIT) return false;
+	const addCandidate = (address, limit) => {
+		if (!address || seen.has(address) || candidates.length >= limit) return false;
 		seen.add(address);
 		candidates.push(address);
 		return true;
 	};
 
-	fixed.forEach(addCandidate);
+	fixed.forEach((address) => addCandidate(address, EXPLICIT_CANDIDATE_LIMIT));
+	const sampleLimit = candidates.length + SAMPLE_CANDIDATE_LIMIT;
 
-	if (cidrs.length && candidates.length < CANDIDATE_LIMIT) {
+	if (cidrs.length && candidates.length < sampleLimit) {
 		let attempts = 0;
-		const maxAttempts = Math.max(CANDIDATE_LIMIT * 12, cidrs.length * 8);
-		while (candidates.length < CANDIDATE_LIMIT && attempts < maxAttempts) {
+		const maxAttempts = Math.max(SAMPLE_CANDIDATE_LIMIT * 12, cidrs.length * 8);
+		while (candidates.length < sampleLimit && attempts < maxAttempts) {
 			const cidr = cidrs[attempts % cidrs.length];
-			addCandidate(randomAddressFromCidr(cidr, preferredPort));
+			addCandidate(randomAddressFromCidr(cidr, preferredPort), sampleLimit);
 			attempts += 1;
 		}
 	}
 
-	if (ranges.length && candidates.length < CANDIDATE_LIMIT) {
+	if (ranges.length && candidates.length < sampleLimit) {
 		let attempts = 0;
-		const maxAttempts = Math.max(CANDIDATE_LIMIT * 12, ranges.length * 8);
-		while (candidates.length < CANDIDATE_LIMIT && attempts < maxAttempts) {
+		const maxAttempts = Math.max(SAMPLE_CANDIDATE_LIMIT * 12, ranges.length * 8);
+		while (candidates.length < sampleLimit && attempts < maxAttempts) {
 			const range = ranges[attempts % ranges.length];
-			addCandidate(randomAddressFromRange(range, preferredPort));
+			addCandidate(randomAddressFromRange(range, preferredPort), sampleLimit);
 			attempts += 1;
 		}
 	}
